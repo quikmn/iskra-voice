@@ -58,6 +58,10 @@ export const chat: Messages['chat'] = {
     emoji: 'Emoji',
     emojiTitle: 'Emoji, GIF:ar och klistermärken',
     more: 'Lägg till i meddelandet',
+    codeBlock: 'Kodblock',
+    pasteCodeHint: 'Det här ser ut som kod eller data. I ett kodblock kommer det fram precis som det klistrades in.',
+    pasteCodeWrap: 'Lägg i ett kodblock',
+    pasteCodeDismiss: 'Behåll som text',
   },
   typing: {
     one: '{{name}} skriver…',

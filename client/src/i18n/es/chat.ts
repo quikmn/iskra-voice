@@ -59,6 +59,10 @@ export const chat: Messages['chat'] = {
     emoji: 'Emojis',
     emojiTitle: 'Emojis, GIFs y stickers',
     more: 'Agregar a tu mensaje',
+    codeBlock: 'Bloque de código',
+    pasteCodeHint: 'Esto parece código o datos. En un bloque de código llega tal como se pegó.',
+    pasteCodeWrap: 'Ponerlo en un bloque de código',
+    pasteCodeDismiss: 'Dejarlo como texto',
   },
   typing: {
     one: '{{name}} está escribiendo…',

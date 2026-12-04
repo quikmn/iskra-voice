@@ -20,7 +20,7 @@ test('the composer keeps four controls; below 480 px GIF and emoji fold into the
     await expect(composer.getByRole('button', { name: 'Attach files' })).toHaveCount(0)
     await plus.click()
     const popover = page.getByRole('dialog', { name: 'Add to your message' })
-    await expect(popover.getByRole('menuitem')).toHaveText([/Attach files$/, /Create a poll$/, /Record a voice message$/, /Send later$/])
+    await expect(popover.getByRole('menuitem')).toHaveText([/Attach files$/, /Create a poll$/, /Record a voice message$/, /Code block$/, /Send later$/])
     await page.screenshot({ path: join(SHOTS, 'composer-plus-desktop.png') })
     await page.keyboard.press('Escape')
     await expect(popover).toHaveCount(0)
@@ -39,7 +39,7 @@ test('the composer keeps four controls; below 480 px GIF and emoji fold into the
     // The sheet lists the actions; Emoji opens the picker and the picked emoji lands in the box.
     await plus.click()
     const sheet = page.getByRole('dialog', { name: 'Add to your message' })
-    await expect(sheet.getByRole('menuitem')).toHaveText([/Attach files$/, /Create a poll$/, /GIFs$/, /Emoji$/, /Record a voice message$/, /Send later$/])
+    await expect(sheet.getByRole('menuitem')).toHaveText([/Attach files$/, /Create a poll$/, /GIFs$/, /Emoji$/, /Record a voice message$/, /Code block$/, /Send later$/])
     await page.screenshot({ path: join(SHOTS, 'phone-composer-sheet.png') })
     await sheet.getByRole('menuitem', { name: 'Emoji' }).click()
     await expect(sheet).toHaveCount(0)

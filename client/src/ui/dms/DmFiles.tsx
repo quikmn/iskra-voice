@@ -22,6 +22,7 @@ import { useSendLater } from '../productivity/SendLater'
 import { useQueuedSend } from '../chat/QueuedSend'
 import { useBotDmCommands } from './BotDmCommands'
 import { ComposerMenu } from '../chat/ComposerMenu'
+import { usePasteAsCode } from '../chat/usePasteAsCode'
 import { UploadChip } from '../chat/UploadChip'
 import { fitMessageBox } from '../chat/messageBox'
 import './dm-files.css'
@@ -55,6 +56,7 @@ export function DmComposer({ peer, placeholder, group, bot = false }: {
   const [uploads, setUploads] = useState<PendingUpload[]>([])
   const fileInput = useRef<HTMLInputElement>(null)
   const box = useRef<HTMLTextAreaElement>(null)
+  const pasteCode = usePasteAsCode(text, setText, box)
   // The box grows with its text, as in a channel.
   useLayoutEffect(() => {
     if (box.current) fitMessageBox(box.current)
@@ -150,6 +152,7 @@ export function DmComposer({ peer, placeholder, group, bot = false }: {
         </div>
       )}
       {queue.bar}
+      {pasteCode.bar}
       <div className="composer">
         {commands.popup}
         <ComposerMenu actions={{
@@ -157,6 +160,7 @@ export function DmComposer({ peer, placeholder, group, bot = false }: {
           emoji: (anchor) => setPicker(anchor),
           voice: micInstead && route ? () => setVoiceStart((n) => n + 1) : undefined,
           later: later.open,
+          code: pasteCode.wrap,
         }} />
         <input
           ref={fileInput}
@@ -188,7 +192,9 @@ export function DmComposer({ peer, placeholder, group, bot = false }: {
             if (text.length + pasted.length > 4000) {
               e.preventDefault()
               addFiles([longTextFile(pasted)])
+              return
             }
+            pasteCode.onPaste(pasted)
           }}
           onKeyDown={(e) => {
             if (commands.onKeyDown(e)) return

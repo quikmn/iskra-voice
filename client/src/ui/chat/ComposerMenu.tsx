@@ -4,7 +4,7 @@
 // buttons it stands in for.
 import { useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
-import { BarChart, Clock, Mic, Paperclip, Plus, Smile } from '../icons'
+import { BarChart, Clock, Code, Mic, Paperclip, Plus, Smile } from '../icons'
 import { MenuGroup, MenuItem, OrgMenu, type MenuAnchor } from '../organize/OrgMenu'
 import { GifIcon } from './extraIcons'
 import { useButtonHidden } from '../../state/hiddenButtons'
@@ -20,6 +20,8 @@ export interface ComposerActions {
   voice?: () => void
   /** Send later (also: right-click or press and hold the send button). */
   later?: () => void
+  /** Put the selection, or everything typed, in a code block (it then arrives exactly as typed). */
+  code?: () => void
 }
 
 /** Below this the row keeps only "+", the box and send. */
@@ -62,6 +64,7 @@ export function ComposerMenu({ actions, disabled }: { actions: ComposerActions; 
               {(open.compact || gifHidden) && actions.gifs && <MenuItem icon={<GifIcon />} disabled={disabled} onClick={run(() => actions.gifs!(button.current!))}>{t('chat.composer.gifs')}</MenuItem>}
               {(open.compact || emojiHidden) && <MenuItem icon={<Smile />} onClick={run(() => actions.emoji(button.current!))}>{t('chat.composer.emoji')}</MenuItem>}
               {actions.voice && <MenuItem icon={<Mic />} disabled={disabled} onClick={run(actions.voice)}>{t('chat.voice.record')}</MenuItem>}
+              {actions.code && <MenuItem icon={<Code />} onClick={run(actions.code)}>{t('chat.composer.codeBlock')}</MenuItem>}
             </MenuGroup>
             {actions.later && (
               <MenuGroup>

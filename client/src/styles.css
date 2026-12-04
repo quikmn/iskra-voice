@@ -1191,6 +1191,7 @@ input.confirm-code::placeholder { color: var(--placeholder); }
 /* ── UX fixes: queued send while uploading ── */
 .queued-send { margin: 0 16px; padding: 6px 12px; background: var(--surface-2); border-top: 1px solid var(--border); font-size: 13px; color: var(--text-2); display: flex; align-items: center; justify-content: space-between; gap: 12px; }
 .queued-send:first-child { border-top: 0; border-radius: 10px 10px 0 0; }
+.paste-code .paste-code-actions { display: flex; align-items: center; gap: 8px; flex: none; }
 
 /* ── UX fixes: a first join that couldn't reach its server (or waits, or needs a name): one centred card ── */
 .join-card {

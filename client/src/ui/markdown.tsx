@@ -13,6 +13,7 @@ import { CUSTOM_EMOJI_SOURCE, isEmojiOnly } from './expressions/emoji'
 import { CustomEmojiImage } from './expressions/CustomEmoji'
 import { CodeBlock, MaskedLink, MathTex, Timestamp } from './chat/RichText'
 import { parseTable } from './chat/mdTable'
+import { splitFences } from './chat/codeFence'
 import { inlineMathAt, splitDisplayMath } from './chat/mathRules'
 import { TIMESTAMP_SOURCE, formatTimestamp, parseTimestamp, type TimestampStyle } from './chat/richTextRules'
 import { alertRanges } from '../state/alertsLogic'
@@ -197,17 +198,13 @@ export const renderInline = (text: string, ctx: MarkdownContext): ReactNode[] =>
 /** Renders a whole message: fenced code blocks and quotes, then inline formatting per line. */
 export function renderMarkdown(text: string, ctx: MarkdownContext): ReactNode {
   const blocks: ReactNode[] = []
-  const parts = text.split(/```/)
-  parts.forEach((part, index) => {
-    const isCode = index % 2 === 1 && index < parts.length - 1 // an unclosed fence is just text
-    if (isCode) {
-      const newline = part.indexOf('\n')
-      const language = newline > 0 && /^[\w+-]{1,20}$/.test(part.slice(0, newline).trim()) ? part.slice(0, newline).trim() : ''
-      const body = language ? part.slice(newline + 1) : part.replace(/^\n/, '')
-      blocks.push(<CodeBlock key={`code${index}`} code={body.replace(/\n$/, '')} language={language} />)
+  // A fence closes only with a run of the same length, so code with backticks in it fits in a longer fence.
+  splitFences(text).forEach((part, index) => {
+    if (part.kind === 'code') {
+      blocks.push(<CodeBlock key={`code${index}`} code={part.code} language={part.language} />)
       return
     }
-    const source = index % 2 === 1 ? '```' + part : part
+    const source = part.text
     // $$…$$ math blocks first (they may span lines), then the text around them line by line.
     splitDisplayMath(source).forEach((segment, si) => {
       if (segment.kind === 'math') {

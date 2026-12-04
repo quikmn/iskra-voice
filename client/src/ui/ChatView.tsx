@@ -45,6 +45,7 @@ import { LfgCard } from './lfg/Lfg'
 import { useServerEmojis } from '../state/expressions'
 import { VoiceMessage, VoiceRecordButton } from './chat/voice/VoiceMessages'
 import { ComposerMenu } from './chat/ComposerMenu'
+import { usePasteAsCode } from './chat/usePasteAsCode'
 import { UploadChip } from './chat/UploadChip'
 import { GifIcon } from './chat/extraIcons'
 import { voiceRecordingSupported, type Recording } from './chat/voice/recorder'
@@ -611,6 +612,8 @@ export function Composer({ server, channelId, channelName, thread, placeholder }
 
   // @mention autocomplete: the word being typed after "@".
   const [caret, setCaret] = useState(0)
+  const box = useRef<HTMLTextAreaElement>(null)
+  const pasteCode = usePasteAsCode(text, setText, box)
   const [pick, setPick] = useState(0)
   const query = /(?:^|\s)@([^\s@]{0,32})$/u.exec(text.slice(0, caret))?.[1]
   const roles = useServerRoles(server.key)
@@ -714,6 +717,7 @@ export function Composer({ server, channelId, channelName, thread, placeholder }
       )}
       {queue.bar}
       {away && <div className="queued-send" role="status">{t('chat.composer.whenBack', { name: server.name })}</div>}
+      {pasteCode.bar}
     <div className="composer">
       <ComposerMenu
         disabled={!online}
@@ -725,6 +729,7 @@ export function Composer({ server, channelId, channelName, thread, placeholder }
           emoji: (anchor) => openPicker(anchor, 'emoji'),
           voice: micInstead ? () => setVoiceStart((n) => n + 1) : undefined,
           later: later.open,
+          code: pasteCode.wrap,
         }}
       />
       <input
@@ -763,6 +768,7 @@ export function Composer({ server, channelId, channelName, thread, placeholder }
       )}
       <AutoTextarea
         key={channelId}
+        inputRef={box}
         value={text}
         onCaret={setCaret}
         aria={commandSuggest.inputProps}
@@ -785,7 +791,9 @@ export function Composer({ server, channelId, channelName, thread, placeholder }
           if (text.length + pasted.length > 4000) {
             e.preventDefault()
             addFiles([longTextFile(pasted)])
+            return
           }
+          pasteCode.onPaste(pasted)
         }}
         onKeyDown={(e) => {
           if (emojiSuggest.onKeyDown(e)) return
@@ -854,8 +862,9 @@ export function Composer({ server, channelId, channelName, thread, placeholder }
 }
 
 function AutoTextarea({
-  value, onChange, onKeyDown, onPaste, onCaret, placeholder, autoFocus, maxLength, aria,
+  value, onChange, onKeyDown, onPaste, onCaret, placeholder, autoFocus, maxLength, aria, inputRef,
 }: {
+  inputRef?: React.RefObject<HTMLTextAreaElement | null>
   value: string
   aria?: React.AriaAttributes
   onChange: (v: string) => void
@@ -866,12 +875,13 @@ function AutoTextarea({
   autoFocus?: boolean
   maxLength?: number
 }) {
-  const ref = useRef<HTMLTextAreaElement>(null)
+  const own = useRef<HTMLTextAreaElement>(null)
+  const ref = inputRef ?? own
   useLayoutEffect(() => {
     const el = ref.current
     if (!el) return
     fitMessageBox(el)
-  }, [value])
+  }, [value, ref])
   return (
     <textarea
       ref={ref}

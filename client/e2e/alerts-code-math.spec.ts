@@ -100,6 +100,33 @@ test('code is highlighted and math is rendered, never as HTML', async ({ browser
   expect(await page.evaluate(() => (window as unknown as { pwned?: number }).pwned)).toBeUndefined()
   await page.screenshot({ path: join(SHOTS, 'code-math.png') })
 
+  // Pasting a WoW layout string (backticks inside) offers a code block, and it arrives exactly as pasted.
+  const layout = "1 37 0 0 0 7 7 UIParent 0.0 -4.0 -1 ##`$&('% 0 11 1 7 7 UIParent ```0.0 -4.0 -1 ## &('%,# 0 12 UIParent ``"
+  await box.focus()
+  await box.evaluate((el, text) => {
+    const data = new DataTransfer()
+    data.setData('text/plain', text)
+    el.dispatchEvent(new ClipboardEvent('paste', { clipboardData: data, bubbles: true, cancelable: true }))
+  }, layout)
+  await box.fill(`my layout: ${layout}`)
+  const offer = page.locator('.paste-code')
+  await expect(offer).toContainText('This looks like code or data.')
+  await page.screenshot({ path: join(SHOTS, 'paste-as-code.png') })
+  await offer.getByRole('button', { name: 'Put it in a code block' }).click()
+  await expect(offer).toHaveCount(0)
+  await expect(box).toHaveValue(`my layout: \n\`\`\`\`\n${layout}\n\`\`\`\``)
+  await expect(box).toBeFocused()
+  await box.press('Enter')
+  const exact = page.locator('.message', { hasText: 'my layout:' }).locator('.code-block')
+  await expect(exact).toHaveCount(1)
+  expect(await exact.locator('code').textContent()).toBe(layout)
+
+  // The "+" menu's Code block: an empty block with the caret inside.
+  await page.locator('.composer-plus').click()
+  await page.getByRole('menuitem', { name: 'Code block' }).click()
+  await expect(box).toHaveValue('```\n\n```')
+  await box.fill('')
+
   // Phones: long code scrolls sideways inside its block, the page doesn't.
   await page.setViewportSize({ width: 390, height: 800 })
   await send(page, '```js\n' + 'const veryLongLine = ' + '"x".repeat(1); '.repeat(20) + '\n```')
