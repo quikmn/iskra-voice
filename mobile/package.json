@@ -19,8 +19,8 @@
   },
   "devDependencies": {
     "@capacitor/cli": "8.5.3",
-    "google-auth-library": "11.1.0",
-    "jose": "6.2.12",
+    "google-auth-library": "11.3.4",
+    "jose": "6.3.0",
     "typescript": "6.0.3"
   }
 }
