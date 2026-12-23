@@ -70,6 +70,8 @@ the home PC runner is set up ([O.2](#o-owner-one-time-setup)):
    release; or give `V`).
    - `STOP [SimplySign] Log in to SimplySign Desktop (6-digit code from the app), then run scripts/release.ps1 again.`
      → tell the human exactly that line, wait for their answer, then run step 2 again.
+   - `STOP [SignKeeper] code signing isn't ready: ...` → tell the human exactly that line (it holds the reason), wait
+     for their answer, then run step 2 again.
    - `N thing(s) to fix` → each line is a decision-table row: do what it says (most are the human's), then step 2 again.
    ✔ Ends with `ALL CHECKS GREEN: release vV would go ahead. Nothing was changed (check only).`
 3. **Release.** Run in the background (about 15–25 min; it waits for the builds and for finalize, which also uploads
@@ -324,6 +326,7 @@ table as always.
 | You see | Do |
 |---|---|
 | `STOP [SimplySign] Log in to SimplySign Desktop ...` | Tell the human that exact line; wait for their answer; run the same command again (`-Resume` if the tag is pushed). Never try to log in yourself |
+| `STOP [SignKeeper] code signing isn't ready: ...` or `STOP [SignKeeper] signing failed during the build: ...` | SignKeeper (the tray app that logs SimplySign in on the home PC) couldn't log in or sign. Tell the human that exact line; wait for their answer; then `-Resume` if the tag is pushed (the compiled files are kept, it continues at signing), else the same command again. Never run `signctl`, the login or the setup scripts yourself, and never try to log in |
 | `no home PC runner` / `home PC offline` (release.ps1 -GitHub) or the run's "The home PC didn't pick up its job in 10 minutes" | Tell the human: switch the home PC on and log in to Windows (or do O.2 if there's no runner). Nothing was changed |
 | `Actions setting` (release.ps1 -GitHub) | Tell the human: O.1 |
 | "SimplySign isn't logged in and the automatic login didn't help (...)" | Tell the human the line; they log in by hand. "last SimplySign login failed": also tell them to check the seed (O.3). Never run the login or setup scripts yourself |

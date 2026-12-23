@@ -10,13 +10,26 @@
 #   release-windows.ps1 <version> -SkipAndroid # without the Android app (the Release workflow builds it on GitHub)
 #
 # Runs on the release commit (the vX tag), on this PC (scripts/release.ps1) or the home PC's runner (the Release
-# workflow, release-all.yml). SimplySign Desktop must be logged in; when it isn't, the stored seed logs it in
+# workflow, release-all.yml). It never prints secrets or asks anything.
+#
+# Signing, with SignKeeper installed (docs/ci-cd.md, "SignKeeper"): "signctl ensure" first (SignKeeper logs SimplySign
+# Desktop in and makes a real test signature; when that fails the release stops there, before anything slow), then the
+# build inside "signctl run", which keeps the login alive while it runs; every file is signed with "signctl sign"
+# (desktop/scripts/sign.ps1), which logs in again and retries by itself. The build runs in steps: compile (nothing is
+# signed), sign the server, package and sign (electron-builder), the tunnel. If signing still fails, the compiled
+# files are kept and the next run (scripts/release.ps1 -Resume) continues at signing without compiling again.
+# Without SignKeeper, as before: SimplySign Desktop must be logged in; when it isn't, the stored seed logs it in
 # (scripts/simplysign-login.ps1), also when SimplySign asks to log in again in the middle of the build (a watcher fills
-# its login dialog). It never prints secrets or asks anything.
+# its login dialog).
 param(
   [Parameter(Mandatory)][string]$Version,
   [switch]$SkipBuild,
-  [switch]$SkipAndroid
+  [switch]$SkipAndroid,
+  # Limit for the whole Windows build inside "signctl run".
+  [int]$BuildMinutes = 90,
+  # Internal: this script starts itself with -BuildStage inside "signctl run".
+  [switch]$BuildStage,
+  [string]$StageMarker = ''
 )
 $ErrorActionPreference = 'Stop'
 $root = Split-Path $PSScriptRoot -Parent
@@ -36,6 +49,51 @@ function Step([string]$text) { Write-Host ''; Write-Host "== $text" -ForegroundC
 function Native([string]$what, [scriptblock]$run) {
   & $run
   if ($LASTEXITCODE -ne 0) { Stop-Release "$what failed (exit code $LASTEXITCODE)." }
+}
+
+# ── The build, inside "signctl run" (started further down). Exit 0: built and signed. 31: compiling failed.
+#    32, 33, 34: signing the server, packaging and signing the apps, or the tunnel failed; the compiled files are kept. ──
+if ($BuildStage) {
+  if ($StageMarker) { Set-Content -LiteralPath $StageMarker -Value 'started' }
+  Push-Location $root
+  try {
+    # sign.ps1 fails instead of leaving files unsigned.
+    $env:ISKRA_REQUIRE_SIGNING = '1'
+    $steps = @{
+      Compile = {
+        Step 'Compiling (npm run dist:compile: client, server, desktop code; nothing is signed yet)'
+        if (Test-NodeModulesStale client) { npm --prefix client ci 2>&1 | Out-Host; if ($LASTEXITCODE -ne 0) { return $LASTEXITCODE } }
+        if (Test-NodeModulesStale desktop) { npm --prefix desktop ci 2>&1 | Out-Host; if ($LASTEXITCODE -ne 0) { return $LASTEXITCODE } }
+        npm --prefix desktop run dist:compile 2>&1 | Out-Host
+        $LASTEXITCODE
+      }
+      SignServer = {
+        Step 'Signing the server (signctl sign)'
+        # Without PowerShell 7's module path, so Windows PowerShell loads its own modules (as prepare-server.mjs does).
+        $modulePath = $env:PSModulePath
+        $env:PSModulePath = $null
+        try { powershell -NoProfile -ExecutionPolicy Bypass -File desktop\scripts\sign.ps1 (Join-Path $root 'desktop\build\server-win-x64\iskra-server.exe') 2>&1 | Out-Host }
+        finally { $env:PSModulePath = $modulePath }
+        $LASTEXITCODE
+      }
+      Package = {
+        Step 'Packaging and signing the Windows apps (npm run dist:package: electron-builder signs through signctl)'
+        Remove-Item -Recurse -Force desktop\release -ErrorAction SilentlyContinue
+        npm --prefix desktop run dist:package 2>&1 | Out-Host
+        $LASTEXITCODE
+      }
+      Sidecar = {
+        # The standalone server's peer-to-peer tunnel: one executable, signed like the server (the desktop app runs its own).
+        Step 'Building and signing the tunnel (build-sidecar.mjs)'
+        node desktop\scripts\build-sidecar.mjs win-x64 2>&1 | Out-Host
+        $LASTEXITCODE
+      }
+    }
+    $build = Invoke-StagedBuild -Root $root -Version $Version -Commit (git rev-parse HEAD) -Steps $steps
+    if ($build.Ok) { exit 0 }
+    Write-Host "The build stopped at step $($build.Stage) (exit code $($build.Code))." -ForegroundColor Red
+    exit (@{ Compile = 31; SignServer = 32; Package = 33; Sidecar = 34 }[$build.Stage])
+  } finally { Pop-Location }
 }
 
 # ── Checks before anything slow ──
@@ -60,9 +118,37 @@ try {
   $remoteTag = git ls-remote --tags origin "refs/tags/$tag"
   if (-not $remoteTag) { Stop-Release "tag $tag isn't on GitHub yet. Push it: git push --atomic origin main $tag" }
 
-  if (-not $SkipBuild) {
-    # Signing goes through SimplySign Desktop (Certum's cloud key). Sign a scratch file first so a logged-out
-    # SimplySign fails here, in seconds, instead of after the whole build.
+  $signctl = if ($SkipBuild) { $null } else { Find-Signctl }
+  if ($signctl) {
+    # SignKeeper owns the login: nothing of simplysign-login.ps1 runs here (no test signature of ours, no watcher).
+    Step 'Checking code signing (SignKeeper: signctl ensure logs SimplySign in when needed and makes a test signature)'
+    $signing = Confirm-Signing -Signctl $signctl
+    if (-not $signing.Ok) { Stop-Release "$($signing.Message) Nothing was built." }
+    if ($signing.ExpiresSoon) { Write-Host "Warning: the code-signing certificate expires on $($signing.Certificate.NotAfter.ToString('yyyy-MM-dd')). Renew it soon (docs/ci-cd.md)." -ForegroundColor Yellow }
+    Write-Host $signing.Message
+
+    Step 'Building the Windows apps inside "signctl run" (SignKeeper keeps SimplySign logged in while it runs)'
+    $signLog = Join-Path ([IO.Path]::GetTempPath()) "iskra-sign-$Version-$PID.log"
+    $marker = Join-Path ([IO.Path]::GetTempPath()) "iskra-build-$Version-$PID.started"
+    Remove-Item -LiteralPath $signLog, $marker -ErrorAction SilentlyContinue
+    $env:ISKRA_SIGN_LOG = $signLog
+    $run = Invoke-Limited -FilePath $signctl -Seconds ($BuildMinutes * 60) -Arguments @(
+      'run', '--', (Get-Process -Id $PID).Path, '-NoProfile', '-NonInteractive', '-File', $PSCommandPath, $Version, '-BuildStage', '-StageMarker', $marker)
+    Remove-Item Env:ISKRA_SIGN_LOG -ErrorAction SilentlyContinue
+    $started = Test-Path -LiteralPath $marker
+    $failedSign = if (Test-Path -LiteralPath $signLog) { "$(Get-Content -LiteralPath $signLog | Where-Object { $_ -match 'Signing failed' } | Select-Object -Last 1)" -replace '^\S+ Signing failed: ', '' } else { '' }
+    Remove-Item -LiteralPath $signLog, $marker -ErrorAction SilentlyContinue
+    $kept = 'The compiled files are kept: the next run continues at signing, without compiling again.'
+    if ($run.TimedOut) { Stop-Release "the Windows build didn't finish within $BuildMinutes minutes and was stopped." }
+    if (-not $started) { Stop-Release "SignKeeper: code signing isn't ready, so the build was not started: $(Get-SignctlMeaning $run.ExitCode) (signctl run, exit code $($run.ExitCode); its own lines are above). Nothing was built." }
+    if ($run.ExitCode -eq 31) { Stop-Release 'compiling failed (npm run dist:compile, see above). This is not a signing problem.' }
+    if ($run.ExitCode -ne 0 -and $failedSign) { Stop-Release "SignKeeper: signing failed during the build: $failedSign. $kept" }
+    if ($run.ExitCode -eq 33) { Stop-Release "packaging failed (npm run dist:package, see above); no signature was refused. $kept" }
+    if ($run.ExitCode -eq 34) { Stop-Release "build-sidecar.mjs (iskra-p2p) failed (see above); no signature was refused. $kept" }
+    if ($run.ExitCode -ne 0) { Stop-Release "the Windows build ended with exit code $($run.ExitCode) (see above)." }
+  } elseif (-not $SkipBuild) {
+    # Without SignKeeper, as before. Signing goes through SimplySign Desktop (Certum's cloud key). Sign a scratch file
+    # first so a logged-out SimplySign fails here, in seconds, instead of after the whole build.
     Step 'Checking the code-signing certificate (SimplySign)'
     $signing = Confirm-Signing
     if (-not $signing.Ok) { Stop-Release $signing.Message }
@@ -120,7 +206,9 @@ try {
   $apk = "mobile\release\Iskra-$Version.apk"
 
   Step 'Checking signatures'
-  foreach ($f in $setup, $portable, $server, $sidecar) {
+  # The app inside both installers too, where the unpacked build is here (always after a build).
+  $app = 'desktop\release\win-unpacked\Iskra.exe'
+  foreach ($f in @($setup, $portable, $server, $sidecar) + $(if (-not $SkipBuild -or (Test-Path $app)) { @($app) } else { @() })) {
     if (-not (Test-Path $f)) { Stop-Release "$f is missing; the build didn't finish." }
     $sig = Get-AuthenticodeSignature $f
     if ($sig.Status -ne 'Valid') { Stop-Release "$f isn't validly signed ($($sig.Status): $($sig.StatusMessage))." }

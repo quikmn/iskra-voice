@@ -1,10 +1,13 @@
 # Step of scripts/release.ps1 (the one release command) and of the Release workflow's jobs on the home PC
 # (release-all.yml); not run by hand. Local checks shared by release.ps1, release-windows.ps1 and release-pc-checks.ps1:
-# the code-signing test signature (SimplySign, with the automatic login) and the Android build prerequisites.
+# the code-signing check (SignKeeper's "signctl ensure" when SignKeeper is installed; else the test signature through
+# SimplySign with the automatic login), the steps of the Windows build, and the Android build prerequisites.
 # Tested by scripts/release-checks.test.mjs (fake certificates, a fake signer, a fake login, a fake tools folder).
 
 # Find-LoginForm and Close-LoginForm for the test signature's login dialog watch.
 Import-Module (Join-Path $PSScriptRoot 'simplysign.psm1')
+# Find-Signctl, Invoke-Signctl and Invoke-Limited: the way to SignKeeper, when it is installed (docs/ci-cd.md, "SignKeeper").
+. (Join-Path $PSScriptRoot '../desktop/scripts/signkeeper.ps1')
 
 $script:Subject = 'Open Source Developer Viktor Lundgren'
 $script:CodeSigning = '1.3.6.1.5.5.7.3.3'
@@ -160,14 +163,40 @@ function Stop-LoginWatcher {
   }
 }
 
+# With SignKeeper installed: "signctl ensure", which returns 0 only after a real test signature worked and the login has
+# time left, and logs SimplySign in itself when needed (its own limit is 180 s; -LimitSeconds is ours on top, in case
+# signctl stops answering). Nothing of this release's own login scripts runs then: SignKeeper is the one owner of the
+# login. Result as Confirm-Signing's, with SignKeeper = $true; Reason 'expired' (signctl exit code 15: the certificate
+# is expired or missing) or 'signkeeper'. -Certificates and -Now as in Test-Signing (tests).
+function Confirm-SigningWithSignKeeper {
+  param([Parameter(Mandatory)][string]$Signctl, [int]$LimitSeconds = 210, [object[]]$Certificates, [datetime]$Now = (Get-Date))
+  $r = Invoke-Signctl -Signctl $Signctl -Arguments @('ensure') -LimitSeconds $LimitSeconds
+  if (-not $r.Ok) {
+    $code = if ($null -eq $r.ExitCode) { 'signctl was stopped' } else { "signctl exit code $($r.ExitCode)" }
+    $again = if ($env:GITHUB_ACTIONS -eq 'true') { 're-run the failed jobs of this Release run' } else { 'run scripts/release.ps1 again' }
+    if ($r.ExitCode -eq 15) {
+      return @{ Ok = $false; Reason = 'expired'; SignKeeper = $true; ExitCode = $r.ExitCode; Message = "SignKeeper: code signing isn't ready: $($r.Message.TrimEnd('.')) ($code). Renew or restore the certificate (docs/ci-cd.md, Windows code signing)." }
+    }
+    return @{ Ok = $false; Reason = 'signkeeper'; SignKeeper = $true; ExitCode = $r.ExitCode; Message = "SignKeeper: code signing isn't ready: $($r.Message.TrimEnd('.')) ($code). On the home PC, signctl doctor lists what is wrong; then $again." }
+  }
+  # The certificate stays listed in the store while SimplySign is logged out, so it only tells the expiry date here.
+  $cert = Find-SigningCertificate -Certificates $Certificates
+  $until = if ($cert) { ", valid until $($cert.NotAfter.ToString('yyyy-MM-dd'))" } else { '' }
+  @{ Ok = $true; SignKeeper = $true; Certificate = $cert; ExpiresSoon = [bool]($cert -and $cert.NotAfter -lt $Now.AddDays(30)); Message = "signing works ($script:Subject$until); SignKeeper: $($r.Message)" }
+}
+
+# With SignKeeper installed (Find-Signctl): Confirm-SigningWithSignKeeper, and nothing below. Without it, as before:
 # The test signature (Invoke-SigningProbe: time limit, and the dialog SimplySign opens when its session ended filled
 # with the stored seed), and when it fails because SimplySign isn't logged in at all, scripts/simplysign-login.ps1 once
 # (it logs in with the seed stored by simplysign-setup.ps1; within the attempt ledger), then the test signature again.
 # Without a stored seed nothing changes: the result says to log in by hand. -Test and -Login replace the real test
-# signature and login (tests): -Login returns @{ Code (0 ok, 2 no seed, 3 not allowed now, 1 failed); Line }.
-# The result gets AutoLogin = $true when a login made it work.
+# signature and login (tests; they always mean the way without SignKeeper): -Login returns @{ Code (0 ok, 2 no seed,
+# 3 not allowed now, 1 failed); Line }. The result gets AutoLogin = $true when a login made it work.
+# -Signctl: the signctl to use instead of the installed one (tests); '' for the way without SignKeeper.
 function Confirm-Signing {
-  param([scriptblock]$Test, [scriptblock]$Login)
+  param([scriptblock]$Test, [scriptblock]$Login, [string]$Signctl)
+  if (-not $PSBoundParameters.ContainsKey('Signctl') -and -not $Test -and -not $Login) { $Signctl = Find-Signctl }
+  if ($Signctl) { return Confirm-SigningWithSignKeeper -Signctl $Signctl }
   if (-not $Test) { $Test = { Invoke-SigningProbe } }
   if (-not $Login) { $Login = { Invoke-LoginScript } }
   $s = & $Test
@@ -249,4 +278,52 @@ function Test-NodeModulesStale {
   return (Get-Item -Force $lock).LastWriteTimeUtc -gt (Get-Item -Force $installed).LastWriteTimeUtc
 }
 
-Export-ModuleMember -Function Get-SigningSubject, Get-SimplySignLoginLine, Find-SigningCertificate, Test-Signing, Invoke-LoginScript, Invoke-SigningProbe, Start-LoginWatcher, Stop-LoginWatcher, Confirm-Signing, Get-DevRoot, Get-AndroidProblems, Test-JobsDone, Test-NodeModulesStale
+# The Windows build of a release with SignKeeper runs in steps (Invoke-StagedBuild), so a run that stopped at signing
+# continues at signing. What compiling leaves behind (client/dist, desktop/dist, desktop/build/server-win-x64) is
+# marked with the commit it was built from; nothing in it is signed yet.
+function Get-CompiledStampPath {
+  param([Parameter(Mandatory)][string]$Root)
+  Join-Path $Root 'desktop/build/release-compiled.json'
+}
+# Whether the compiled files of this commit and version are still there.
+function Test-CompiledStamp {
+  param([Parameter(Mandatory)][string]$Root, [Parameter(Mandatory)][string]$Version, [Parameter(Mandatory)][string]$Commit)
+  $file = Get-CompiledStampPath -Root $Root
+  if (-not (Test-Path -LiteralPath $file)) { return $false }
+  try { $stamp = Get-Content -LiteralPath $file -Raw | ConvertFrom-Json } catch { return $false }
+  if ($stamp.commit -ne $Commit -or $stamp.version -ne $Version) { return $false }
+  foreach ($f in 'client/dist/index.html', 'desktop/dist/entry.js', 'desktop/build/server-win-x64/iskra-server.exe', 'desktop/build/server-win-x64/livekit-server.exe') {
+    if (-not (Test-Path -LiteralPath (Join-Path $Root $f))) { return $false }
+  }
+  return $true
+}
+function Write-CompiledStamp {
+  param([Parameter(Mandatory)][string]$Root, [Parameter(Mandatory)][string]$Version, [Parameter(Mandatory)][string]$Commit)
+  $stamp = [ordered]@{ commit = $Commit; version = $Version; time = (Get-Date).ToString('yyyy-MM-dd HH:mm') }
+  Set-Content -LiteralPath (Get-CompiledStampPath -Root $Root) -Value ($stamp | ConvertTo-Json) -Encoding utf8
+}
+
+# Runs the steps of the Windows build in order: Compile (skipped when Test-CompiledStamp says the compiled files of this
+# commit are kept), SignServer, Package, Sidecar. -Steps: a scriptblock for each, returning its exit code (0 = done) and
+# nothing else. Stops at the first step that fails. Returns @{ Ok; Stage (the step that failed); Code; Compiled ($true
+# when it compiled in this run) }.
+function Invoke-StagedBuild {
+  param([Parameter(Mandatory)][string]$Root, [Parameter(Mandatory)][string]$Version, [Parameter(Mandatory)][string]$Commit, [Parameter(Mandatory)][hashtable]$Steps)
+  $compiled = $false
+  if (Test-CompiledStamp -Root $Root -Version $Version -Commit $Commit) {
+    Write-Host "The files compiled from $($Commit.Substring(0, [Math]::Min(12, $Commit.Length))) are kept: not compiling again."
+  } else {
+    Remove-Item -LiteralPath (Get-CompiledStampPath -Root $Root) -ErrorAction SilentlyContinue
+    $code = & $Steps.Compile
+    if ($code -ne 0) { return @{ Ok = $false; Stage = 'Compile'; Code = $code; Compiled = $false } }
+    Write-CompiledStamp -Root $Root -Version $Version -Commit $Commit
+    $compiled = $true
+  }
+  foreach ($name in 'SignServer', 'Package', 'Sidecar') {
+    $code = & $Steps[$name]
+    if ($code -ne 0) { return @{ Ok = $false; Stage = $name; Code = $code; Compiled = $compiled } }
+  }
+  @{ Ok = $true; Compiled = $compiled }
+}
+
+Export-ModuleMember -Function Get-SigningSubject, Get-SimplySignLoginLine, Find-SigningCertificate, Test-Signing, Invoke-LoginScript, Invoke-SigningProbe, Start-LoginWatcher, Stop-LoginWatcher, Confirm-Signing, Confirm-SigningWithSignKeeper, Find-Signctl, Get-SignctlInstallPath, Get-SignctlMeaning, Invoke-Signctl, Invoke-Limited, Get-CompiledStampPath, Test-CompiledStamp, Write-CompiledStamp, Invoke-StagedBuild, Get-DevRoot, Get-AndroidProblems, Test-JobsDone, Test-NodeModulesStale

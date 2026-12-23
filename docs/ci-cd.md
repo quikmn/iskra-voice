@@ -219,7 +219,10 @@ stored: it logs itself in once). Nothing asks for anything after it starts: no p
 
 **Phase 1, checks (nothing changes).** In this order:
 
-1. **SimplySign first**: the certificate is in the store and not expired, and a test signature on a scratch file works
+1. **Code signing first**. With [SignKeeper](#signkeeper) installed: `signctl ensure` (it logs SimplySign in when
+   needed and makes a real test signature); when it fails, the release stops at once with
+   `STOP [SignKeeper] code signing isn't ready: ...` and the reason. Without SignKeeper: the certificate is in the
+   store and not expired, and a test signature on a scratch file works
    (with Certum's timestamp). Not logged in and a seed stored: it logs itself in once and signs again. Still not
    logged in: it stops at once with one line, *Log in to SimplySign Desktop (6-digit code from the app), then run
    scripts/release.ps1 again.* (An expiry within 30 days is a warning.)
@@ -378,8 +381,8 @@ Set a secret from a file without echoing it: `gh secret set NAME < file`.
 |---|---|
 | What | Code-signing certificate "Open Source Developer Viktor Lundgren" (Certum Open Source Code Signing), key in Certum's cloud HSM, used through **SimplySign Desktop** on the Windows PC |
 | Valid | 2026-05-12 → **2027-05-12** |
-| Used by | `npm run dist` (electron-builder `win.signtoolOptions`, certificate looked up by subject in CurrentUser\My), `desktop/scripts/sign.ps1` (server exe), `scripts/release-checks.psm1` (test signature before a release) |
-| Login | Automatic when the TOTP seed is stored on the home PC ([SimplySign auto-login](#simplysign-auto-login)); otherwise SimplySign Desktop → log in with the 6-digit code from the SimplySign phone app before a release. The session times out after a while |
+| Used by | With [SignKeeper](#signkeeper) installed: `signctl sign`, called by `desktop/scripts/sign.ps1` for every file (electron-builder hands its files over through `desktop/scripts/signctl-sign.cjs`, `npm run dist:package`). Without it: `npm run dist` (electron-builder `win.signtoolOptions`, certificate looked up by subject in CurrentUser\My), `desktop/scripts/sign.ps1` (server exe), `scripts/release-checks.psm1` (test signature before a release) |
+| Login | [SignKeeper](#signkeeper) on the home PC, when it is installed: it logs SimplySign Desktop in and keeps it logged in during a build. Without it: automatic when the TOTP seed is stored on the home PC ([SimplySign auto-login](#simplysign-auto-login)); otherwise SimplySign Desktop → log in with the 6-digit code from the SimplySign phone app before a release. One login lasts 2 hours |
 | Lost/expired | No signed Windows builds. Already-signed releases stay valid (they're timestamped) |
 
 **Renewal** (start a month early): order the renewal in the Certum shop with the same identity, verify as Certum
@@ -394,9 +397,46 @@ every install that updated since it was added accepts either. Then:
 Either way update `certificateSubjectName`, `sign.ps1` and `$script:Subject` in scripts/release-checks.psm1 when the CN
 changes (the test in release-checks.test.mjs keeps `publisherName[0]` equal to the signing subject).
 
+#### SignKeeper
+
+SignKeeper (`C:\Dev\SignKeeper`, its own project, not in this repository) is a tray app on the home PC that owns the
+SimplySign login for every project that signs there. Its command line program `signctl.exe`
+(`%LOCALAPPDATA%\Programs\SignKeeper`) is what the release calls. When it is installed, the release uses it and none
+of the login scripts in the next section run; when it isn't, the release works as described in the next section.
+
+- **Found by** `Find-Signctl` (`desktop/scripts/signkeeper.ps1`): the install folder, else `signctl.exe` on PATH.
+  `SIGNKEEPER_SIGNCTL` names another file (the tests use a stand-in); `SIGNKEEPER_SIGNCTL=none` means "not installed"
+  and is the way back to the old scripts for one run.
+- **First check of a release** (`Confirm-Signing`): `signctl ensure`. It returns only after a real test signature
+  worked and the login has at least an hour left, logging in by itself when needed; it has its own time limit (180 s)
+  and the release stops it after 210 s if it doesn't answer. When it fails, the release stops there, before anything
+  slow, with signctl's own last line as the reason: `STOP [SignKeeper] code signing isn't ready: ...`.
+- **The Windows build** (`release-windows.ps1`) runs inside `signctl run -- ...`, which keeps the login alive while it
+  runs (limit: 90 minutes for the whole build). It runs in four steps:
+  1. compile: `npm run dist:compile` (client, server, desktop code). Nothing is signed here.
+  2. sign the server: `sign.ps1` on `desktop/build/server-win-x64/iskra-server.exe`.
+  3. package and sign: `npm run dist:package` (electron-builder; it signs the app, the executables in resources, the
+     uninstaller, the installer and the portable exe through `signctl-sign.cjs` → `sign.ps1` → `signctl sign`, then
+     writes `latest.yml` and the blockmap from the signed installer).
+  4. the tunnel: `build-sidecar.mjs` (signs `iskra-p2p.exe` through `sign.ps1`).
+- **`signctl sign`** signs with SHA256 and a timestamp, checks the result, and when the login has ended it logs in
+  again and retries by itself (up to 10 minutes), so the build goes on. A file that already carries a valid,
+  timestamped signature of the certificate is left alone.
+- **When signing still fails**, the build stops with `STOP [SignKeeper] signing failed during the build: <file>:
+  <reason>`. The compiled files are kept (`desktop/build/release-compiled.json` records the commit and version they
+  were built from): `scripts/release.ps1 -Resume` continues at step 2 without compiling. Step 3 is repeated whole
+  (about 2 minutes), because electron-builder can't sign an already packed app and still write the update files; see
+  the note in `desktop/scripts/signctl-sign.cjs` and the test "the staged Windows build".
+- **The final checks are the same or stricter**: every file must be validly signed by the certificate with a
+  timestamp, now also the app inside the installers (`desktop/release/win-unpacked/Iskra.exe`).
+- **Account protection** (a refused code is tried once more, then no login for 30 minutes) is SignKeeper's job when it
+  is installed; it keeps the same ledger, `%LOCALAPPDATA%\Iskra\simplysign-attempts.json`.
+- `signctl doctor` on the home PC lists what is wrong; `signctl status` shows the login and the minutes left.
+
 #### SimplySign auto-login
 
-On the home PC, releases log SimplySign Desktop in by themselves, so nobody types the phone code.
+Without SignKeeper (it isn't installed, or `SIGNKEEPER_SIGNCTL=none`), releases on the home PC log SimplySign Desktop
+in by themselves, so nobody types the phone code.
 
 - **The seed**: the TOTP seed of the SimplySign account (the otpauth:// link or Base32 seed behind the QR code Certum
   shows when the phone app is added). `scripts/simplysign-setup.ps1` (the owner, once, in their own window) asks for the
@@ -851,6 +891,7 @@ run CI as pull requests only.
 
 | Symptom | Cause and fix |
 |---|---|
+| `STOP [SignKeeper] code signing isn't ready: ...` (at the start) or `STOP [SignKeeper] signing failed during the build: ...` | [SignKeeper](#signkeeper) couldn't log SimplySign in or sign; its reason is in the line (signctl's exit code: 10 login refused, 11 logins paused for 30 minutes, 12 no stored seed, 13 Certum or the network unreachable, 14 SimplySign Desktop missing or not responding, 15 certificate expired or missing, 16 out of time, 17 no signed-in Windows desktop, 18 a file could not be signed). On the home PC `signctl doctor` lists what is wrong. Then `scripts/release.ps1 -Resume` (or the same command again when the tag isn't pushed): compiled files are kept, so it continues at signing |
 | `STOP [SimplySign] Log in to SimplySign Desktop ...` (at the start, or mid-build: "No provider was specified", "SignTool Error", "Signing failed") | SimplySign Desktop is logged out (it times out) and there's no stored seed, or its one automatic login this run is used. Log in with the phone code, then run release.ps1 again (`-Resume` once the tag is pushed); on GitHub re-run the failed jobs |
 | "SimplySign's test signature didn't finish within 60 s and SimplySign showed no login dialog" | SimplySign Desktop is stuck (no answer, no login dialog). Quit and start SimplySign Desktop (log in if it asks), then run release.ps1 again; on GitHub re-run the failed jobs |
 | "SimplySign's session ended (it asked to log in) and ..." | SimplySign's 2-hour session ended and its login dialog couldn't be filled; the reason follows ("no seed is stored", or the automatic login's reason as in the next row). The release closed the dialog. Log in by hand, then run again |

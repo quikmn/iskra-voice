@@ -189,11 +189,13 @@ function Warn-Reviewers([string[]]$names) {
     if ($rules -match 'required_reviewers') { Warn "environment `"$n`" has required reviewers, so its runs wait for an approval: GitHub → $repo → Settings → Environments → $n → untick `"Required reviewers`" → Save protection rules" }
   }
 }
-# SimplySign: a test signature; when it isn't logged in and a seed is stored (scripts/simplysign-setup.ps1) it logs
-# itself in once (scripts/simplysign-login.ps1). Still not logged in: stops at once with one line.
+# Code signing. With SignKeeper installed: "signctl ensure" (SignKeeper logs SimplySign in when needed and makes a real
+# test signature). Without it: a test signature; when SimplySign isn't logged in and a seed is stored
+# (scripts/simplysign-setup.ps1) it logs itself in once (scripts/simplysign-login.ps1). Still not signing: stops at
+# once with one line.
 function Check-Signing {
   $s = Confirm-Signing
-  if (-not $s.Ok) { Stop-At 'SimplySign' $s.Message }
+  if (-not $s.Ok) { Stop-At $(if ($s.SignKeeper) { 'SignKeeper' } else { 'SimplySign' }) ($s.Message -replace '^SignKeeper:\s*', '') }
   Ok $s.Message
   if ($s.ExpiresSoon) { Warn "the code-signing certificate expires on $($s.Certificate.NotAfter.ToString('yyyy-MM-dd')): renew it (docs/ci-cd.md, Windows code signing)." }
 }
@@ -551,6 +553,11 @@ try {
       & pwsh -NoProfile -NonInteractive -File scripts/release-windows.ps1 $Version *>&1 | Tee-Object -FilePath $log | ForEach-Object { Write-Host "  $_" }
       if ($LASTEXITCODE -ne 0) {
         $msg = ([regex]::Match((Get-Content $log -Raw), 'Release stopped: ([^\r\n]+)')).Groups[1].Value
+        # SignKeeper says in plain words why it couldn't log in or sign. The compiled files are kept: -Resume continues at signing.
+        if ($msg -match '^SignKeeper:') {
+          $todo = ($msg -replace '^SignKeeper:\s*', '') -replace 'run scripts/release\.ps1 again', 'run scripts/release.ps1 -Resume'
+          Stop-At 'SignKeeper' "$todo$(if ($todo -notmatch 'release\.ps1 -Resume') { ' When that is fixed: scripts/release.ps1 -Resume' })"
+        }
         # Unsigned files or a failed signature mean SimplySign logged out during the build; anything else is a bad signature.
         if ($msg -match "SimplySign|isn't validly signed \(NotSigned") { Stop-At 'SimplySign' ((Get-SimplySignLoginLine) -replace 'run scripts/release\.ps1 again', 'run scripts/release.ps1 -Resume') }
         if ($msg -match "isn't validly signed|has no timestamp|is signed by '") { Stop-At 'bad signature' "$msg Don't upload; report it." }
