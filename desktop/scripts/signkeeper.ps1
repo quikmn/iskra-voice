@@ -74,17 +74,23 @@ function Invoke-Limited {
     $null = $p.WaitForExit(10000)
   }
   $text = ''
+  $last = ''
   if ($Capture) {
     if ($outTask.Wait(5000)) { $text = $outTask.Result }
-    if ($errTask.Wait(5000) -and $errTask.Result) { $text = ($text.TrimEnd() + [Environment]::NewLine + $errTask.Result) }
+    # The last line is the last one on standard output (signctl's closing line); what came on standard error is put
+    # after it in Output, and counts as the last line only when standard output had nothing.
+    $last = @($text -split '\r?\n' | Where-Object { $_.Trim() }) | Select-Object -Last 1
+    if ($errTask.Wait(5000) -and $errTask.Result) {
+      if (-not $last) { $last = @($errTask.Result -split '\r?\n' | Where-Object { $_.Trim() }) | Select-Object -Last 1 }
+      $text = ($text.TrimEnd() + [Environment]::NewLine + $errTask.Result)
+    }
   }
-  $lines = @($text -split '\r?\n' | Where-Object { $_.Trim() })
   [pscustomobject]@{
     ExitCode = $(if ($timedOut) { $null } else { $p.ExitCode })
     TimedOut = $timedOut
     Seconds  = [int]$watch.Elapsed.TotalSeconds
     Output   = $text.Trim()
-    LastLine = $(if ($lines.Count) { $lines[-1].Trim() } else { '' })
+    LastLine = "$last".Trim()
   }
 }
 

@@ -29,7 +29,8 @@ const { appendFileSync } = require('node:fs')
 const args = process.argv.slice(2)
 const lines = { 10: 'Certum refused the login.', 13: "Certum can't be reached (no network).", 15: 'The code-signing certificate has expired.', 18: 'A file could not be signed.' }
 if (process.env.STANDIN_LOG) appendFileSync(process.env.STANDIN_LOG, args.join(' ') + '\\n')
-const end = (code, line) => { console.log(line); process.exit(code) }
+// The closing line goes to standard output; a note on standard error after it must not become the reason.
+const end = (code, line) => { console.log(line); if (process.env.STANDIN_NOTE) console.error('signctl: a note on standard error'); process.exit(code) }
 if (args[0] === 'ensure') {
   if (process.env.STANDIN_ENSURE_SLEEP) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, Number(process.env.STANDIN_ENSURE_SLEEP) * 1000)
   const code = Number(process.env.STANDIN_ENSURE || 0)
@@ -83,7 +84,7 @@ test('Confirm-Signing with SignKeeper: "signctl ensure" decides, with its own wo
   assert.equal(refused.Ok, false)
   assert.equal(refused.Reason, 'signkeeper')
   assert.match(refused.Message, /^SignKeeper: code signing isn't ready: Certum refused the login \(signctl exit code 10\)\. On the home PC, signctl doctor lists what is wrong; then run scripts\/release\.ps1 again\.$/)
-  assert.match(confirm({ STANDIN_ENSURE: '13', GITHUB_ACTIONS: 'true' }).Message, /no network\) \(signctl exit code 13\)\..* then re-run the failed jobs of this Release run\.$/)
+  assert.match(confirm({ STANDIN_ENSURE: '13', GITHUB_ACTIONS: 'true', STANDIN_NOTE: '1' }).Message, /^SignKeeper: code signing isn't ready: Certum can't be reached \(no network\) \(signctl exit code 13\)\..* then re-run the failed jobs of this Release run\.$/)
 
   // An expired or missing certificate is its own problem: renew, not log in.
   const expired = confirm({ STANDIN_ENSURE: '15' })
